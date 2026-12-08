@@ -1,0 +1,86 @@
+# Using defscan
+
+This file holds the technical detail that the competition README leaves out
+because of its 1,000-word limit.
+
+## Reproducing the entry
+
+Tested with Python 3.13, and with both the oldest and the
+newest library versions that `requirements.txt` allows.
+
+```
+pip install -r requirements.txt
+python scripts/download_data.py      # SkillCorner A-League 2024/25 open data, about 90 MB, into data/
+python scripts/run_all.py            # all numbers and both figures, into results/
+python scripts/robustness.py         # optional: alternative grid, stop rule and settings splits
+```
+
+No data is stored in the repository: `download_data.py` fetches the match
+sheets and dynamic-event files from SkillCorner's public repository, and the
+raw tracking files are not needed. `run_all.py` takes up to about six minutes
+and writes to `results/` the file `results.json` (every number quoted above), `teams.csv`
+(the two parts of every defence, from passes and from tracking), `learning_curve.csv`,
+`maps_full.npy` and the two figures.
+
+Every setting is chosen by cross-validation on 16 training matches with event
+data only: the reception exposure and smoothing of the map by the held-out
+likelihood of pass outcomes, and the penalty of the structure model by its
+held-out log-likelihood. The comparison with tracking (the ladder in
+`results.json`) predicts every match from models fitted on the other matches,
+five folds over all 20, and is scored on passes in the three block phases only:
+SkillCorner's other phase labels are partly defined by what happens to the ball
+(the stop rate is 0.52 in `chaotic` and 0.67 in `disruption`), so a model given
+them would be scored with knowledge of the outcome.
+
+## Using the methods on other event data
+
+Everything needs only a table of passes, so it runs on any event feed once
+coordinates are in metres on a 105 x 68 m pitch, attacking towards x = 105
+(`defscan.percent_to_metres` converts percentage coordinates):
+
+```python
+import pandas as pd
+import defscan
+
+passes = pd.read_csv("my_passes.csv")          # columns sx, sy, ex, ey, stopped [, tx, ty, lofted, match_id, def_team]
+d = defscan.directional_scan(passes)           # one map per direction of travel, 10 m reception exposure
+d.completion(30, 34, 60, 20)                   # chance that a pass on that lane is not stopped
+T = defscan.team_profiles(passes)              # structure and positioning of every defence
+m = defscan.scan(passes)                       # the single isotropic map of version 0.2
+```
+
+`stopped` is 1 when the defending team ended the pass and 0 when it reached a
+team mate; `ex, ey` is where the ball stopped and `tx, ty` the intended end
+point (the ball's end point is used when it is missing). `team_profiles` fits
+the league map without each team in turn; `structure` is how much riskier than
+the league's the passes a defence faced were, and `positioning` is how many more
+of them it stopped than that map predicts. With a `phase` column and
+`by_phase=True` it fits one map per phase and direction. `defscan.reference_scan`
+fits the isotropic map to passing options that carry a completion probability
+(columns `sx, sy, ox, oy, xpass`).
+
+## Tests
+
+```
+python -m unittest discover -s tests -v
+```
+
+Nineteen checks run in a few seconds and need no data: exact segment lengths
+per cell, the roughness penalty, recovery of a simulated defensive block by both
+scans (correlation above 0.95 with the true map, front within 4 m), recovery of
+a simulated forward excess by the direction-aware map, the reception exposure,
+the logistic fit, the two team parts on simulated defences, input validation
+and the length-controlled rank correlation.
+
+Code layout:
+
+- `defscan/data.py`: download and loading
+- `defscan/tables.py`: passes, passing-option rays, possession value
+- `defscan/grid.py`: pitch grid, exact segment lengths per cell, roughness penalty
+- `defscan/models.py`: interception density (pooled and by direction), reception exposure, structure model, avoidance density, reference ray scan
+- `defscan/validate.py`: fronts, partial rank correlation, AUC, match bootstrap
+- `defscan/pipeline.py`: settings by cross-validation, cross-fitted ladder, direction effect, learning curve, team decomposition
+- `defscan/figures.py`: the two figures
+- `defscan/api.py`: the interface above
+- `tests/test_defscan.py`: the checks above
+

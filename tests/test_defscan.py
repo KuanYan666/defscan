@@ -1,0 +1,198 @@
+"""Checks of the geometry, the penalty and both estimators on simulated data.
+
+Run from the repository root:  python -m unittest discover -s tests -v
+"""
+import os
+import sys
+import unittest
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import defscan  # noqa: E402
+from defscan import models as M  # noqa: E402
+from defscan import validate as VAL  # noqa: E402
+from defscan.grid import Grid  # noqa: E402
+
+
+def true_density(x):
+    """A block whose stopping density rises across x = 70 m (stops per metre)."""
+    return 0.004 + 0.03 / (1 + np.exp(-(np.asarray(x) - 70.0) / 5.0))
+
+
+def simulate_passes(n, seed=0, step=0.25, scale=1.0, forward_factor=1.0):
+    """Ground passes on random lanes, each stopped according to the survival law
+    exp(-integral of the true density along the lane). The density is multiplied
+    by `scale`, and by `forward_factor` on forward lanes."""
+    rng = np.random.default_rng(seed)
+    sx, sy = rng.uniform(5, 100, n), rng.uniform(5, 63, n)
+    ang, length = rng.uniform(0, 2 * np.pi, n), rng.uniform(5, 30, n)
+    tx = np.clip(sx + length * np.cos(ang), 0.5, 104.5)
+    ty = np.clip(sy + length * np.sin(ang), 0.5, 67.5)
+    L = np.hypot(tx - sx, ty - sy)
+    s = np.arange(0, 35, step)[None, :]
+    frac = np.minimum(s / np.maximum(L[:, None], 1e-9), 1.0)
+    xs = sx[:, None] + frac * (tx - sx)[:, None]
+    fwd = np.degrees(np.arctan2(np.abs(ty - sy), tx - sx)) < 45
+    mult = scale * np.where(fwd, forward_factor, 1.0)[:, None]
+    hazard = np.cumsum(mult * true_density(xs) * step * (s < L[:, None]), axis=1)
+    e = rng.exponential(size=n)
+    stopped = hazard[:, -1] > e
+    k = np.argmax(hazard > e[:, None], axis=1)
+    f = np.where(stopped, np.minimum(s[0, k] / np.maximum(L, 1e-9), 1.0), 1.0)
+    return pd.DataFrame(dict(sx=sx, sy=sy, ex=sx + f * (tx - sx), ey=sy + f * (ty - sy), tx=tx, ty=ty,
+                             stopped=stopped.astype(int), match_id=np.arange(n) % 8))
+
+
+class TestGeometry(unittest.TestCase):
+    def setUp(self):
+        self.g = Grid(5.0)
+
+    def test_horizontal_segment(self):
+        M = self.g.segments([2.0], [3.0], [23.0], [3.0]).toarray().ravel()
+        cells = self.g.cell(np.array([2.5, 7.5, 12.5, 17.5, 22.5]), np.full(5, 3.0))
+        np.testing.assert_allclose(M[cells], [3, 5, 5, 5, 3])
+        self.assertAlmostEqual(M.sum(), 21.0)
+
+    def test_diagonal_and_inside_cell(self):
+        M = self.g.segments([1.0, 6.0], [1.0, 6.0], [41.0, 9.0], [31.0, 8.0])
+        np.testing.assert_allclose(np.asarray(M.sum(axis=1)).ravel(), [50.0, np.hypot(3, 2)])
+        self.assertEqual(M[1].nnz, 1)
+
+    def test_grid_covers_pitch(self):
+        self.assertEqual((self.g.nx, self.g.ny), (21, 14))
+        self.assertAlmostEqual(self.g.x_edges[-1], 105.0)
+        self.assertAlmostEqual(self.g.y_edges[-1], 68.0)
+
+    def test_roughness_penalty(self):
+        Q = self.g.roughness_matrix()
+        v = np.random.default_rng(1).normal(size=self.g.C)
+        a, b = self.g.neighbours()
+        self.assertAlmostEqual(float(v @ (Q @ v)), float(((v[a] - v[b]) ** 2).sum()), places=8)
+        self.assertAlmostEqual(float(np.abs(Q @ np.ones(self.g.C)).max()), 0.0)
+
+
+class TestInterception(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.P = simulate_passes(40_000)
+        cls.m = defscan.scan(cls.P, sigma=3.0)
+
+    def test_recovers_true_density(self):
+        ok = self.m.supported()
+        r = np.corrcoef(self.m.I[ok], true_density(self.m.grid.cx[ok]))[0, 1]
+        self.assertGreater(r, 0.95)
+
+    def test_front_near_true_rise(self):
+        self.assertLess(abs(self.m.front() - 70.0), 4.0)
+
+    def test_completion_is_a_probability(self):
+        p = self.m.completion([20, 60], [34, 34], [40, 90], [34, 34])
+        self.assertTrue(((p > 0) & (p <= 1)).all())
+        self.assertGreater(p[0], p[1])   # the lane through the block is riskier
+
+    def test_lofted_counts_only_ends(self):
+        P = self.P.head(200).copy()
+        P["lofted"] = True
+        m = defscan.scan(P)
+        self.assertAlmostEqual(m.travel.sum(), 2 * 5.0 * len(P))
+
+    def test_choose_sigma_returns_a_candidate(self):
+        best, scores = defscan.choose_sigma(self.P.head(8000), candidates=(1, 3, 10))
+        self.assertIn(best, scores)
+
+    def test_bad_input(self):
+        with self.assertRaises(ValueError):
+            defscan.scan(self.P.drop(columns="stopped"))
+        with self.assertRaises(ValueError):
+            defscan.scan(self.P.assign(sx=self.P.sx * 2))
+
+
+class TestReference(unittest.TestCase):
+    def test_recovers_attenuation(self):
+        rng = np.random.default_rng(2)
+        n = 20_000
+        sx, sy = rng.uniform(5, 100, n), rng.uniform(5, 63, n)
+        ox = np.clip(sx + rng.uniform(-25, 25, n), 0.5, 104.5)
+        oy = np.clip(sy + rng.uniform(-25, 25, n), 0.5, 67.5)
+        g = Grid(5.0)
+        hazard = g.segments(sx, sy, ox, oy) @ true_density(g.cx)
+        xpass = np.exp(-(0.1 + hazard + rng.normal(0, 0.03, n)))
+        m, alpha = defscan.reference_scan(pd.DataFrame(dict(sx=sx, sy=sy, ox=ox, oy=oy, xpass=xpass)), sigma=30)
+        ok = m.supported()
+        self.assertGreater(np.corrcoef(m.I[ok], true_density(g.cx[ok]))[0, 1], 0.95)
+        self.assertLess(abs(alpha - 0.1), 0.03)
+
+
+class TestValidation(unittest.TestCase):
+    def test_partial_spearman_removes_length(self):
+        rng = np.random.default_rng(3)
+        length = rng.uniform(5, 30, 5000)
+        self.assertLess(abs(VAL.partial_spearman(length, length + rng.normal(0, 1, 5000), length)), 0.05)
+        signal = rng.normal(size=5000)
+        self.assertGreater(VAL.partial_spearman(signal, signal + length / 10, length), 0.8)
+
+    def test_auc(self):
+        self.assertAlmostEqual(VAL.auc(np.array([0.1, 0.2, 0.8, 0.9]), np.array([0, 0, 1, 1])), 1.0)
+
+
+
+
+class TestDirection(unittest.TestCase):
+    def test_direction_bins(self):
+        d = M.direction_bin([10, 10, 0, -10, -10, -10], [0, 9, 10, 0, 9, 11])
+        np.testing.assert_array_equal(d, [0, 0, 1, 2, 2, 1])
+
+    def test_dwell_adds_metres_in_end_cell(self):
+        g = Grid(5.0)
+        Lam = g.segments([2.0], [3.0], [23.0], [3.0])
+        D = M.with_dwell(Lam, g.cell(np.array([23.0]), np.array([3.0])), 10.0).toarray().ravel()
+        self.assertAlmostEqual(D.sum(), 31.0)
+        self.assertAlmostEqual(D[g.cell(np.array([22.5]), np.array([3.0]))[0]], 13.0)
+
+    def test_directional_scan_finds_forward_excess(self):
+        P = simulate_passes(40_000, seed=3, forward_factor=3.0)
+        d = defscan.directional_scan(P, sigma=3.0, dwell=0.0)
+        f, lat = d.scans["forward"], d.scans["lateral"]
+        ok = f.supported() & lat.supported()
+        ratio = np.exp(np.median(np.log(f.I[ok] / lat.I[ok])))
+        self.assertGreater(ratio, 2.0)
+        self.assertLess(ratio, 4.5)
+        p = d.completion([30, 30], [34, 34], [50, 30], [34, 54])
+        self.assertLess(p[0], p[1])
+
+
+class TestStructure(unittest.TestCase):
+    def test_cubic_features(self):
+        X = M.cubic_features(np.ones(5), np.ones(5), np.ones(5), np.ones(5), np.zeros((5, 3)))
+        self.assertEqual(X.shape, (5, 37))
+
+    def test_logistic_recovers_coefficients(self):
+        rng = np.random.default_rng(2)
+        X = rng.normal(size=(20_000, 2))
+        y = rng.random(20_000) < 1 / (1 + np.exp(-(-1.0 + X @ np.array([2.0, -1.0]))))
+        a, b = M.fit_logistic(X, y, C=1e6)
+        self.assertAlmostEqual(a, -1.0, delta=0.08)
+        np.testing.assert_allclose(b, [2.0, -1.0], atol=0.08)
+
+
+class TestTeams(unittest.TestCase):
+    def test_two_parts(self):
+        """Team 4 defends a denser block (positioning); team 3 faces passes deep in
+        the defending half, where the block is denser (structure)."""
+        parts = []
+        for t, sc in enumerate((1.0, 1.0, 1.0, 1.0, 1.8)):
+            P = simulate_passes(30_000 if t == 3 else 10_000, seed=10 + t, scale=sc)
+            if t == 3:
+                P = P[P.sx > 60].reset_index(drop=True)
+            parts.append(P.assign(def_team=t))
+        T = defscan.team_profiles(pd.concat(parts, ignore_index=True), sigma=3.0, dwell=0.0)
+        self.assertEqual(T.positioning.idxmax(), 4)
+        self.assertEqual(T.structure.idxmax(), 3)
+        self.assertGreater(T.loc[4, "positioning"] - T.positioning.drop(4).max(), 0.02)
+
+
+if __name__ == "__main__":
+    unittest.main()
