@@ -1,16 +1,14 @@
 # Evaluating the Defence of Spaces from Passing and Tracking Data
 
-*Pass records alone reveal how a defence is organised, as well as tracking cameras do.*
-
 Video: VIDEO_LINK
 
 ## Analysis question and overview
 
 In this study, I explore how much of what tracking reveals about a defensive block can be recovered from pass events alone. As tracking data is only available to limited leagues and matches, understanding the potential discrepancy and similarities of the two approaches (passing data vs passing and tracking data) is vital for most rooted analysis.
 
-Event data log every on-ball action, such as where a pass started and ended and whether it arrived, whereas tracking data record every player's position many times per second and cost far more. A defensive block is the compact shape a team holds without the ball, high, medium or low by how far up the pitch it sits; it works by closing passing lanes. Measuring it has needed pass-risk models such as SkillCorner's xpass, the estimated probability that a pass is completed, which need every player's position. The Cup data provide both for the same passes, so the worth of passes alone can be tested directly.
+Event data log every on-ball action, such as where a pass started and ended and whether it arrived, whereas tracking data record every player's position many times per second. A defensive block is the compact shape a team holds without the ball, high, medium or low by how far up the pitch it sits; it works by closing passing lanes. Measuring it has needed pass-risk models such as SkillCorner's xpass, the estimated probability that a pass is completed, which need every player's position. The Cup data provide both for the same passes, enabling the reliability of passes to be directly tested.
 
-A pass is stopped when the defence ends it by an interception, a block or a tackle on the receiver. Accuracy is measured by AUC, the probability that a model rates a randomly chosen stopped pass as riskier than a completed one, where 0.5 is guessing and 1 is perfect. The main findings are:
+A pass is stopped when the defence ends it by an interception, a block or a tackle on the receiver. I utilize AUC, the probability that a model rates a randomly chosen stopped pass as riskier than a completed one, to measure the accuracy. 0.5 indicates random allocation while 1 conveys perfectness. These are the main highlights:
 
 - **Passes match tracking:** Using a structure model (see Method) trained on pass outcomes, I recovered 75% of the AUC gain of SkillCorner's xpass over pass length; the same model trained on xpass recovers 74% (AUC 0.844 against 0.842).
 - **Little data is needed:** with four matches of training data, the model from passes is as accurate as the one from tracking.
@@ -23,7 +21,7 @@ SkillCorner's open A-League 2024/25 release covers 20 matches and 16,000 passes,
 
 ## Method
 
-The technique reads a defence as a CT scanner reads a body: each pass is a ray, and where passes are stopped reveals the defence's density along each path. The pitch is divided into 294 squares of 5 m, each with a stopping density, the stops per metre of ball travel through it. Following the Beer–Lambert law, which describes how X-rays fade, a pass survives with probability
+The technique reads a defence as an anology of a CT scanner reading a body: each pass is a ray, and locations where passes are stopped reveals the defence's density along each path. The pitch is divided into 294 squares of 5 m * 5 m, each with a stopping density, the stops per metre of ball travel through it. Following the Beer–Lambert law, which describes how X-rays fade, a pass survives with probability
 
 $$\Pr(\text{pass } g \text{ survives}) = \exp\Big(-\sum_{c=1}^{294} \lambda_c \, I_{gc}\Big),$$
 
