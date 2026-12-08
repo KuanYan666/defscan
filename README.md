@@ -25,7 +25,7 @@ The technique reads a defence as an anology of a CT scanner reading a body: each
 
 $$\Pr(\text{pass } g \text{ survives}) = \exp\Big(-\sum_{c=1}^{294} \lambda_c \, I_{gc}\Big),$$
 
-where $\lambda_c$ is the density of square $c$ and $I_{gc}$ the metres pass $g$ travels through it. Separate maps cover forward, sideways and backward passes in each block.
+where $\lambda_c$ is the density of square $c$ and $I_{gc}$ the metres pass $g$ travels through it. Separate maps cover forward, sideways and backward passes in each block, and each pass also counts 10 m of exposure in its target square, because the receiver can be tackled there.
 
 Part of a pass's risk is fixed before it is played, by its start, target and block. A structure model learns this part by logistic regression, which converts a weighted sum of inputs into a probability, once from real outcomes and once from xpass. What xpass adds beyond structure is the momentary layer, such as a defender stepping into the lane at that instant, which only tracking sees. Each defence then receives two scores:
 
@@ -38,7 +38,7 @@ AUC on matches withheld from training (Figure 2a):
 
 - **Pass length alone:** 0.635
 - **The author's earlier single map:** 0.760
-- **New maps by block and direction:** 0.814
+- **New maps by block:** 0.814, with or without direction
 - **Structure model:** 0.844 from passes, 0.842 from tracking
 - **xpass:** 0.914
 
@@ -62,7 +62,7 @@ defscan, the library behind every number, is MIT-licensed. From each pass's star
 
 ## Limits and prior work
 
-The findings rest on one league and 20 matches, and xpass is itself a model, so real outcomes serve as the independent check. The map extends the author's Defensive Density work on WhoScored data; the direction-aware maps, structure model, team scores and tracking comparison are new.
+The findings rest on one league and 20 matches. The map extends the interception part of the author's Defensive Density work on WhoScored data; the direction-aware maps, structure model, team scores and tracking comparison are new.
 
 ## Running the analysis
 
