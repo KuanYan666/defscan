@@ -194,5 +194,29 @@ class TestTeams(unittest.TestCase):
         self.assertGreater(T.loc[4, "positioning"] - T.positioning.drop(4).max(), 0.02)
 
 
+class TestAvoidance(unittest.TestCase):
+    def test_recovers_avoided_zone(self):
+        """Attackers avoid lanes through a defended zone (x 60 to 80 m), as in the
+        conditional logit of the Defensive Density paper; the fitted avoidance
+        density is higher there than elsewhere."""
+        g, rng = Grid(5.0), np.random.default_rng(4)
+        A_true = np.where((g.cx > 60) & (g.cx < 80), 0.08, 0.0)
+        rows = []
+        for _ in range(4000):
+            sx, sy = rng.uniform(30, 100), rng.uniform(5, 63)
+            cells = np.nonzero(np.hypot(g.cx - sx, g.cy - sy) <= 25)[0]
+            u = -np.asarray(g.segments(np.full(len(cells), sx), np.full(len(cells), sy), g.cx[cells], g.cy[cells]) @ A_true).ravel()
+            pr = np.exp(u - u.max()); pr /= pr.sum()
+            c = cells[rng.choice(len(cells), p=pr)]
+            rows.append((sx, sy, g.cx[c], g.cy[c]))
+        P = pd.DataFrame(rows, columns=["sx", "sy", "tx", "ty"])
+        cd = M.choice_data(g, P, 25.0, np.ones(g.C))
+        cd.X = np.zeros((cd.n_lanes, 1))
+        A, _, _ = M.fit_avoidance(g, cd, 30.0)
+        zone = (g.cx > 62) & (g.cx < 78)
+        side = (g.cx > 35) & (g.cx < 55)
+        self.assertGreater(A[zone].mean() - A[side].mean(), 0.03)
+
+
 if __name__ == "__main__":
     unittest.main()

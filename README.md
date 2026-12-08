@@ -62,7 +62,7 @@ defscan, the library behind every number, is MIT-licensed. From each pass's star
 
 ## Limits and prior work
 
-The findings rest on one league and 20 matches. The map extends the interception part of the author's Defensive Density work on WhoScored data; the direction-aware maps, structure model, team scores and tracking comparison are new.
+The findings rest on one league and 20 matches. The map extends the author's Defensive Density work on WhoScored data. That paper also models avoidance, which lanes attackers choose; refitted here, it matches tracking less than interception (0.36 against 0.45), so this entry rests on interception. The the direction-aware maps, structure model, team scores and tracking comparison are new.
 
 ## Running the analysis
 
@@ -73,4 +73,4 @@ python scripts/run_all.py
 python -m unittest discover -s tests
 ```
 
-Tested with Python 3.13; `USAGE.md` describes the outputs and how to run defscan on other event data.
+Tested with Python 3.13.

@@ -14,6 +14,7 @@ import time
 
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
 from scipy.stats import pearsonr, spearmanr
 
 from . import data, models as M, tables, validate as VAL
@@ -25,7 +26,7 @@ SIGMA_MAP = [0.1, 0.3, 1, 3]                # direction-aware map (outcome likel
 DWELLS = [0, 10, 20, 40, 80]                # metres of reception exposure in the end cell
 SIGMA_MU = [100, 300, 1000, 3000]           # reference map fitted to tracking xpass
 LOGISTIC_C = [1, 3, 10, 30]                 # structure model learned from pass outcomes
-SIGMA_A = 100.0                             # avoidance map (negative check only)
+SIGMA_A_GRID = (3.0, 10.0, 30.0, 100.0, 300.0, 1000.0)   # defensive density (paper model)
 CROSSFIT_SEED = 7
 KINDS = {"original": 1, "phase": 4, "direction": 3, "phase_direction": 12}
 
@@ -496,24 +497,65 @@ def teams(S: Study, st, t0, B=2000, seed=4):
     return T, summ
 
 
-def avoidance_check(S: Study, st, t0):
-    """The cell-level avoidance map of version 0.2 against the interception map, on
-    held-out block options (four test matches): lane agreement with -ln xpass."""
+def defensive_density(S: Study, st, t0):
+    """The full model of the earlier Defensive Density paper on block passes:
+    avoidance A from which lane attackers chose (conditional logit with
+    nu * ln(value), as in the paper), interception I from where passes were
+    stopped, and defensive density D = A + I per metre. Fitted on the 16 training
+    matches; scored on the four held-out matches by the choice log-likelihood per
+    pass against the paper's Equal and Flat baselines, and by lane agreement with
+    -ln xpass of SkillCorner's passing options."""
     S.set_dwell(0)
-    pm = S.pmask(S.train) & S.blkP
+    v = S.value(S.train)
+    pm, pt = S.pmask(S.train) & S.blkP, S.pmask(S.test) & S.blkP
+
+    def paper(cd):
+        cd.X = np.log(np.clip(cd.X[:, :1], 1e-6, None))
+        return cd
+
+    # smoothing chosen as in the paper: match-blocked four-fold cross-validation
+    # of the choice log-likelihood on the training matches
+    cv = {}
+    folds = np.array_split(np.sort(S.train), 4)
+    for s in SIGMA_A_GRID:
+        tot = 0.0
+        for f in folds:
+            rest = np.setdiff1d(S.train, f)
+            vf = S.value(rest)
+            Af, nf, _ = M.fit_avoidance(S.g, paper(S.choice(S.pmask(rest) & S.blkP, vf)), s, S.Q)
+            tot += M.choice_score(Af, nf, paper(S.choice(S.pmask(f) & S.blkP, vf)))
+        cv[s] = tot
+    sigma = max(cv, key=cv.get)
+    tr, te = paper(S.choice(pm, v)), paper(S.choice(pt, v))
+    A, nu, _ = M.fit_avoidance(S.g, tr, sigma, S.Q)
+
+    def flat(cd):   # one density everywhere: a length penalty and no map
+        metres = np.asarray(cd.Lam.sum(axis=1)).ravel()
+        return M.ChoiceData(sp.csr_matrix((cd.n_lanes, S.g.C)), np.c_[cd.X, -metres], cd.start, cd.chosen, cd.n_lanes)
+
+    _, b0, _ = M.fit_avoidance(S.g, flat(tr), 1.0, S.Q)
+    n = len(te.start)
+    sizes = np.diff(np.r_[te.start, te.n_lanes])
+    ll = M.choice_score(A, nu, te)
+    ll_flat = M.choice_score(np.zeros(S.g.C), b0, flat(te))
+    ll_equal = -float(np.log(sizes).sum())
+    I = S.fit_I(pm, st["sigma_original"])
     rte = S.rmask(S.test) & S.blkR
     y, L, Lam = S.ray_y[rte], S.R.len.values[rte], S.ray0[rte]
-    A, beta, _ = M.fit_avoidance(S.g, S.choice(pm, S.value(S.train)), SIGMA_A, S.Q)
-    I = S.fit_I(pm, st["sigma_original"])
-    _log("avoidance check done", t0)
-    return {"avoidance, cell map": VAL.partial_spearman(Lam @ A, y, L), "interception, same pooled setting": VAL.partial_spearman(Lam @ I, y, L),
-            "beta": np.round(beta, 4).tolist()}
+    agree = {k: VAL.partial_spearman(Lam @ m, y, L) for k, m in (("A", A), ("I", I), ("D", A + I))}
+    _log("defensive density done", t0)
+    return {"sigma_A": float(sigma), "cv": {str(k): float(x) for k, x in cv.items()}, "nu": float(nu[0]), "flat_density_per_m": float(b0[1]), "n_test_passes": int(n),
+            "choice_gain_vs_equal": (ll - ll_equal) / n, "choice_gain_vs_flat": (ll - ll_flat) / n,
+            "likelihood_ratio_vs_equal": float(np.exp((ll - ll_equal) / n)),
+            "likelihood_ratio_vs_flat": float(np.exp((ll - ll_flat) / n)),
+            "agreement_with_xpass": agree,
+            "mean_per_100m": {"A": float(100 * A.mean()), "I": float(100 * I.mean())}}
 
 
 # ---------------------------------------------------------------------------
 def run(data_dir, out_dir, grid_size=5.0, B=200, seed=2026, stop_rule="next_possession", figures_too=True, extras=True):
     """Every number of the entry. extras=False skips the learning curve, the
-    anisotropy bootstrap, the team variants and the avoidance check (robustness)."""
+    anisotropy bootstrap, and the team variants (robustness)."""
     t0 = time.time()
     os.makedirs(out_dir, exist_ok=True)
     S = Study(data_dir, grid_size, seed, stop_rule=stop_rule)
@@ -529,7 +571,7 @@ def run(data_dir, out_dir, grid_size=5.0, B=200, seed=2026, stop_rule="next_poss
     lc = learning_curve(S, st, t0) if extras else None
     T, tsum = teams(S, st, t0, B=2000 if extras else 200)
     T.to_csv(os.path.join(out_dir, "teams.csv"), index=False)
-    av = avoidance_check(S, st, t0) if extras else None
+    dd = defensive_density(S, st, t0)
     S.set_dwell(st["dwell"])
     full = dict(map=S.fit_map(np.ones(len(S.P), bool), "phase_direction", st["sigma_map"]),
                 isotropic=S.fit_map(np.ones(len(S.P), bool), "phase", st["sigma_map"]),
@@ -542,7 +584,7 @@ def run(data_dir, out_dir, grid_size=5.0, B=200, seed=2026, stop_rule="next_poss
                                  lofted_share=float(S.lofted.mean()), bootstrap_draws=B),
                    cv={k: {str(a): b for a, b in v.items()} for k, v in cv.items()},
                    phase_labels=phase_labels(S), ladder=lad, adds_to_xpass=ax, anisotropy=an,
-                   learning_curve=lc, teams=tsum, avoidance_check=av)
+                   learning_curve=lc, teams=tsum, defensive_density=dd)
     with open(os.path.join(out_dir, "results.json"), "w") as f:
         json.dump(results, f, indent=1, default=float)
     if not figures_too:
