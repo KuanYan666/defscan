@@ -21,7 +21,7 @@ SkillCorner's open A-League 2024/25 release covers 20 matches and 16,000 passes,
 
 ## Method
 
-The technique reads a defence as an anology of a CT scanner reading a body: each pass is a ray, and locations where passes are stopped reveals the defence's density along each path. The pitch is divided into 294 squares of 5 m * 5 m, each with a stopping density, the stops per metre of ball travel through it. Following the Beer–Lambert law, which describes how X-rays fade, a pass survives with probability
+The technique reads a defence as an analogy of a CT scanner reading a body: each pass is a ray, and the locations where passes are stopped reveal the defence's density along each path. The pitch is divided into 294 squares of 5 m × 5 m, each with a stopping density, the stops per metre of ball travel through it. Following the Beer–Lambert law, which describes how X-rays fade, a pass survives with probability
 
 $$\Pr(\text{pass } g \text{ survives}) = \exp\Big(-\sum_{c=1}^{294} \lambda_c \, I_{gc}\Big),$$
 
@@ -62,7 +62,7 @@ defscan, the library behind every number, is MIT-licensed. From each pass's star
 
 ## Limits and prior work
 
-The findings rest on one league and 20 matches. The map extends the author's Defensive Density work on WhoScored data. That paper also models avoidance, which lanes attackers choose; refitted here, it matches tracking less than interception (0.36 against 0.45), so this entry rests on interception. The the direction-aware maps, structure model, team scores and tracking comparison are new.
+The findings rest on one league and 20 matches. The map extends the author's Defensive Density work on WhoScored data. That paper also models avoidance, which lanes attackers choose; refitted here, it matches tracking less than interception (0.36 against 0.45), so this entry rests on interception. The direction-aware maps, structure model, team scores and tracking comparison are new.
 
 ## Running the analysis
 

@@ -217,9 +217,9 @@ def choose_settings(S: Study, t0):
 
 # ---------------------------------------------------------------------------
 LADDER = ["length", "original", "phase", "direction", "isotropic", "map", "reference", "passes", "tracking", "xpass"]
-LADDER_LABEL = {"length": "Pass length", "original": "Isotropic map (v0.2)", "phase": "Map by block phase (v0.2)",
+LADDER_LABEL = {"length": "Pass length", "original": "Earlier single map", "phase": "Earlier map by block",
                 "direction": "Map by direction, no phase", "isotropic": "Map by phase, same dwell",
-                "map": "Map by phase and direction", "reference": "Same map fitted to tracking",
+                "map": "Maps by block and direction", "reference": "Same map fitted to tracking",
                 "passes": "Structure from pass outcomes", "tracking": "Structure from tracking xpass",
                 "xpass": "SkillCorner xpass"}
 

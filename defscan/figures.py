@@ -10,19 +10,32 @@ from matplotlib.colors import LinearSegmentedColormap
 
 from .tables import L_STD, W_STD
 
-BLUE_RAMP = ["#f5f9fe", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
-CMAP = LinearSegmentedColormap.from_list("seq_blue", BLUE_RAMP)
-EVENTS, TRACKING, THIRD = "#257de0", "#f47230", "#00b894"
-INK, INK2, GRID, NODATA = "#191919", "#666666", "#d9d9d9", "#e6e6e6"
-PHASES = [("high_block", "High"), ("medium_block", "Medium"), ("low_block", "Low")]
+from matplotlib import font_manager as _fm
 
-plt.rcParams.update({"font.size": 10, "axes.edgecolor": INK2, "axes.labelcolor": INK, "xtick.color": INK2,
-                     "ytick.color": INK2, "text.color": INK, "axes.titlesize": 11,
+# dark "scanner" style, matching the video slides: cyan for passes, amber for tracking
+CMAP = LinearSegmentedColormap.from_list("scan", ["#0B1A33", "#103A6B", "#1673B8", "#2BB6E8", "#7BEBFF", "#E9FCFF"])
+EVENTS, TRACKING, THIRD = "#3DE0FF", "#FFB547", "#A78BFA"
+INK, INK2, GRID, NODATA = "#E6EDF7", "#94A3BF", "#1C2A44", "#2A3142"
+BG, LINE, PITCH = "#070B14", "#2B3D5E", "#8FA3C4"
+PHASES = [("high_block", "High"), ("medium_block", "Medium"), ("low_block", "Low")]
+_have = {f.name for f in _fm.fontManager.ttflist}
+FONT = next((f for f in ("Inter", "Helvetica Neue", "Helvetica", "Arial") if f in _have), "DejaVu Sans")
+
+plt.rcParams.update({"font.family": FONT, "font.size": 10, "axes.edgecolor": LINE, "axes.labelcolor": INK2,
+                     "xtick.color": INK2, "ytick.color": INK2, "text.color": INK, "axes.titlesize": 11,
+                     "axes.titlecolor": INK, "axes.facecolor": BG, "figure.facecolor": BG,
                      "axes.spines.top": False, "axes.spines.right": False})
 
 
+def _dot(ax, x, y, colr, mk="o", ms=8, label=None):
+    """A marker with a soft glow, as on the slides."""
+    for k, a in ((2.4, 0.10), (1.7, 0.18)):
+        ax.plot(x, y, mk, color=colr, ms=ms * k, alpha=a, mew=0)
+    ax.plot(x, y, mk, color=colr, ms=ms, mec=BG, mew=1.2, label=label)
+
+
 def _pitch(ax):
-    kw = dict(color="#ffffff", lw=0.8, alpha=0.9, zorder=3)
+    kw = dict(color=PITCH, lw=0.8, alpha=0.6, zorder=3)
     ax.plot([0, L_STD, L_STD, 0, 0], [0, 0, W_STD, W_STD, 0], **kw)
     ax.plot([L_STD / 2] * 2, [0, W_STD], **kw)
     for x0, s in ((0, 1), (L_STD, -1)):
@@ -70,6 +83,7 @@ def figure_direction(S, full, an, path, phase=2):
     ax.set_title("d  Forward lanes, from tracking xpass", loc="left", fontweight="bold")
     ax.set_xlabel("metres from the attacking team's goal line  (attack →)", fontsize=9)
     cb = fig.colorbar(im, ax=fig.axes[:4], orientation="vertical", fraction=0.025, pad=0.01, aspect=40)
+    cb.outline.set_edgecolor(LINE)
     cb.set_label("stopping density per 100 m of ball travel (grey: too little data)", fontsize=9)
     ax = fig.add_subplot(gs[1, 1:])
     for j, (col, colr, lab, mk) in enumerate((("tracking", TRACKING, "tracking xpass", "o"),
@@ -81,7 +95,7 @@ def figure_direction(S, full, an, path, phase=2):
             v = a[f"{col}_forward_over_lateral"]
             lo, hi = a[f"{col}_forward_over_lateral_ci90"]
             ax.plot([i + off] * 2, [lo, hi], color=colr, lw=1.6, solid_capstyle="round")
-            ax.plot(i + off, v, mk, color=colr, ms=8, mec="#ffffff", mew=1.2, label=lab if i == 0 else None)
+            _dot(ax, i + off, v, colr, mk=mk, label=lab if i == 0 else None)
             ax.text(i + off + 0.05, v, f"{v:.1f}", fontsize=8, color=INK2, va="center")
     ax.axhline(1, color=INK2, lw=0.8, ls=(0, (4, 3)))
     ax.set_xticks(range(3))
@@ -93,7 +107,7 @@ def figure_direction(S, full, an, path, phase=2):
     ax.set_title("e  Forward against lateral options from the same cell (8–20 m, all 20 matches)", loc="left",
                  fontweight="bold")
     ax.legend(loc="upper right", frameon=False, fontsize=8.5)
-    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor="#ffffff")
+    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=BG)
     plt.close(fig)
 
 
@@ -111,7 +125,7 @@ def figure_validation(lad, lc, T, tsum, path):
                 "from passes: stop rate minus expected (percentage points)", "from tracking: difficulty minus expected (logit)")
     _team_panel(axs[1, 1], T, tsum, "structure", "d  Structure: how risky the passes it forces are",
                 "from passes: expected stop rate minus league (points)", "from tracking: expected difficulty minus league (logit)")
-    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor="#ffffff")
+    fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=BG)
     plt.close(fig)
 
 
@@ -123,7 +137,7 @@ def _ladder_panel(ax, lad):
     for y, (k, colr) in zip(ys, rows):
         a = lad[k]["auc"]
         ax.plot([0.6, a], [y, y], color=colr, lw=2, alpha=0.3, solid_capstyle="round")
-        ax.plot(a, y, "o", color=colr, ms=8, mec="#ffffff", mew=1.2)
+        _dot(ax, a, y, colr)
         ax.text(a + 0.006, y, f"{a:.3f}", va="center", fontsize=9, color=INK)
     ax.set_yticks(ys)
     ax.set_yticklabels([lad[k]["label"] for k, _ in rows])
@@ -152,7 +166,8 @@ def _learning_panel(ax, lc):
         lo = np.array([lc[key][str(k)]["min"] for k in ks])
         hi = np.array([lc[key][str(k)]["max"] for k in ks])
         ax.fill_between(ks, lo, hi, color=colr, alpha=0.15, lw=0)
-        ax.plot(ks, m, "-o", color=colr, lw=2, ms=6, mec="#ffffff", mew=1.0)
+        ax.plot(ks, m, "-", color=colr, lw=2)
+        _dot(ax, ks, m, colr, ms=6)
         ax.text(ks[-1] * 1.12, m[-1] + dy, lab, color=INK, fontsize=8.5, va="center", ha="left")
     ax.axhline(lc["xpass_on_test"], color=TRACKING, lw=1, ls=(0, (4, 3)))
     ax.text(1, lc["xpass_on_test"] + 0.003, "SkillCorner xpass", fontsize=8.5, color=INK2, va="bottom")
@@ -171,7 +186,7 @@ def _team_panel(ax, T, tsum, part, title, xlabel, ylabel):
     b = np.polyfit(x, y, 1)
     xx = np.linspace(x.min(), x.max(), 2)
     ax.plot(xx, np.polyval(b, xx), color=INK2, lw=1, ls=(0, (4, 3)))
-    ax.plot(x, y, "o", color=EVENTS, ms=8, mec="#ffffff", mew=1.2)
+    _dot(ax, x, y, EVENTS)
     s = tsum[part]
     lo, hi = s["pearson_ci90"]
     ax.text(0.03, 0.97, f"{tsum['n_teams']} defences, blocks\nr = {s['pearson']:.2f} (90% {lo:.2f} to {hi:.2f})\n"
