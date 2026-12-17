@@ -111,9 +111,9 @@ def figure_direction(S, full, an, path, phase=2):
     plt.close(fig)
 
 
-def figure_validation(lad, lc, T, tsum, path):
-    """a: cross-fitted AUC ladder; b: learning curve; c, d: the two parts of every
-    defence, from passes against tracking."""
+def figure_validation(lad, lc, T, tsum, ch, path):
+    """a: cross-fitted AUC ladder; b: learning curve; c: positioning from passes
+    against tracking; d: positioning against the shots a defence concedes."""
     fig, axs = plt.subplots(2, 2, figsize=(12.4, 8.8), constrained_layout=True,
                             gridspec_kw=dict(width_ratios=[1.25, 1]))
     _ladder_panel(axs[0, 0], lad)
@@ -121,10 +121,16 @@ def figure_validation(lad, lc, T, tsum, path):
         _learning_panel(axs[0, 1], lc)
     else:
         axs[0, 1].axis("off")
-    _team_panel(axs[1, 0], T, tsum, "positioning", "c  Positioning: stops beyond what the passes predict",
-                "from passes: stop rate minus expected (percentage points)", "from tracking: difficulty minus expected (logit)")
-    _team_panel(axs[1, 1], T, tsum, "structure", "d  Structure: how risky the passes it forces are",
-                "from passes: expected stop rate minus league (points)", "from tracking: expected difficulty minus league (logit)")
+    todo = [_team_panel(axs[1, 0], T, tsum, "positioning", "c  Positioning: stops beyond what the passes predict",
+                        "from passes: stop rate minus expected (percentage points)",
+                        "from tracking: difficulty minus expected (logit)"),
+            _chances_panel(axs[1, 1], T, ch)]
+    # fix the layout first, so the names are placed where the dots finally sit
+    fig.canvas.draw()
+    fig.set_layout_engine("none")
+    if "team_name" in T:
+        for args in todo:
+            _labels(*args, list(T["team_name"]))
     fig.savefig(path, dpi=160, bbox_inches="tight", facecolor=BG)
     plt.close(fig)
 
@@ -194,18 +200,79 @@ def _team_panel(ax, T, tsum, part, title, xlabel, ylabel):
     xx = np.linspace(x.min(), x.max(), 2)
     ax.plot(xx, np.polyval(b, xx), color=INK2, lw=1, ls=(0, (4, 3)))
     _dot(ax, x, y, EVENTS)
-    if "team_name" in T:
-        xr, yr = np.ptp(x), np.ptp(y)
-        for i, name in enumerate(T["team_name"]):
-            # a label goes to the left when another point sits just to its right
-            crowded = np.any((x - x[i] > 0) & (x - x[i] < 0.16 * xr) & (np.abs(y - y[i]) < 0.06 * yr))
-            ax.annotate(SHORT.get(name, name), (x[i], y[i]), xytext=(-5, 3) if crowded else (5, 3),
-                        textcoords="offset points", ha="right" if crowded else "left", fontsize=7.5, color=INK2)
+    ax.set_xlim(x.min() - 0.06 * np.ptp(x), x.max() + 0.18 * np.ptp(x))   # room for the names on the right
     s = tsum[part]
     lo, hi = s["pearson_ci90"]
-    ax.text(0.03, 0.97, f"{tsum['n_teams']} defences, blocks\nr = {s['pearson']:.2f} (90% {lo:.2f} to {hi:.2f})\n"
-            f"rank correlation {s['spearman']:.2f}", transform=ax.transAxes, va="top", fontsize=9)
+    other = "structure" if part == "positioning" else "positioning"
+    o = tsum[other]
+    box = ax.text(0.03, 0.97, f"{tsum['n_teams']} defences, blocks\nr = {s['pearson']:.2f} (90% {lo:.2f} to {hi:.2f})\n"
+                  f"{other}: r = {o['pearson']:.2f} (90% {o['pearson_ci90'][0]:.2f} to {o['pearson_ci90'][1]:.2f})",
+                  transform=ax.transAxes, va="top", fontsize=9)
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.grid(color=GRID, lw=0.6)
     ax.set_title(title, loc="left", fontweight="bold", fontsize=10.5)
+    return ax, x, y, [box]
+
+
+def _labels(ax, x, y, avoid, names):
+    """Team names beside their dots, each put where it overlaps the fewest other
+    names, dots and text boxes."""
+    fig = ax.figure
+    r = fig.canvas.get_renderer()
+    pts = ax.transData.transform(np.c_[x, y])
+    rad = 7 * fig.dpi / 72
+    dots = [(px - rad, py - rad, px + rad, py + rad) for px, py in pts]
+    frame = ax.get_window_extent(r)
+    boxes = [tuple(t.get_window_extent(r).extents) for t in avoid]
+
+    def clash(b, own):
+        area = 0.0
+        for i, o in enumerate(boxes + dots):
+            if i == len(boxes) + own:
+                continue
+            w = min(b[2], o[2]) - max(b[0], o[0])
+            h = min(b[3], o[3]) - max(b[1], o[1])
+            area += max(w, 0) * max(h, 0)
+        out = max(frame.x0 - b[0], 0) + max(b[2] - frame.x1, 0) + max(frame.y0 - b[1], 0) + max(b[3] - frame.y1, 0)
+        return area + 50 * out
+
+    cands = [((6, 3), "left", "bottom"), ((-6, 3), "right", "bottom"), ((6, -3), "left", "top"),
+             ((-6, -3), "right", "top"), ((0, 8), "center", "bottom"), ((0, -8), "center", "top")]
+    order = np.argsort([-sum(np.hypot(*(pts[i] - pts[j])) < 60 for j in range(len(pts))) for i in range(len(pts))],
+                       kind="stable")
+    for i in order:
+        best = None
+        for k, (off, ha, va) in enumerate(cands):
+            t = ax.annotate(SHORT.get(names[i], names[i]), (x[i], y[i]), xytext=off, textcoords="offset points",
+                            ha=ha, va=va, fontsize=7.5, color=INK2)
+            b = tuple(t.get_window_extent(r).extents)
+            c = clash(b, i) + 0.5 * k
+            if best is None or c < best[0]:
+                if best is not None:
+                    best[1].remove()
+                best = (c, t, b)
+            else:
+                t.remove()
+        boxes.append(best[2])
+
+
+def _chances_panel(ax, T, ch):
+    x, y = 100 * T["ev_positioning"].values, 100 * T["shots_per_possession"].values
+    b = np.polyfit(x, y, 1)
+    xx = np.linspace(x.min(), x.max(), 2)
+    ax.axhline(100 * ch["shots_per_possession"], color=INK2, lw=0.8, alpha=0.6)
+    lg = ax.text(x.max(), 100 * ch["shots_per_possession"] + 0.25, "league", fontsize=7.5, color=INK2, ha="right", va="bottom")
+    ax.plot(xx, np.polyval(b, xx), color=INK2, lw=1, ls=(0, (4, 3)))
+    _dot(ax, x, y, EVENTS)
+    s = ch["season"]
+    lo, hi = s["ev_positioning"]["pearson_ci90"]
+    box = ax.text(0.97, 0.97, f"{ch['teams']} defences, {ch['shots']} shots\nr = {s['ev_positioning']['pearson']:.2f} "
+                  f"(90% {lo:.2f} to {hi:.2f})\ntracking version: r = {s['tr_positioning']['pearson']:.2f}\n"
+                  f"raw stop rate: r = {s['ev_raw']['pearson']:.2f}", transform=ax.transAxes, va="top", ha="right",
+                  fontsize=9)
+    ax.set_xlabel("from passes: stop rate minus expected (percentage points)")
+    ax.set_ylabel("shots conceded per 100 opponent possessions")
+    ax.grid(color=GRID, lw=0.6)
+    ax.set_title("d  Positioning and the chances a defence concedes", loc="left", fontweight="bold", fontsize=10.5)
+    return ax, x, y, [box, lg]

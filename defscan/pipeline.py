@@ -56,6 +56,7 @@ class Study:
         self.P = P
         self.R = R = tables.build_rays(ev, ms)
         self.V = tables.build_possession_value(ev, ms)
+        self.C = tables.build_chances(ev, ms)
         self.g = g = Grid(grid_size)
         self.Q = g.roughness_matrix()
         self.reach = float(np.percentile(P.target_len[P.high_pass == 0], 99))
@@ -494,7 +495,136 @@ def teams(S: Study, st, t0, B=2000, seed=4):
     T = T.reset_index().rename(columns={"team": "team_id"}).merge(names, on="team_id", how="left")
     T = T.sort_values("ev_positioning", ascending=False)
     _log("team decomposition done", t0)
-    return T, summ
+    return T, summ, D
+
+
+def _r2(X, y, groups=None):
+    """R squared of a least-squares fit with intercept; with groups, each group is
+    predicted from a fit on the others (out of sample)."""
+    X = np.c_[np.ones(len(y)), X]
+    if groups is None:
+        p = X @ np.linalg.lstsq(X, y, rcond=None)[0]
+    else:
+        p = np.empty(len(y))
+        for g in np.unique(groups):
+            tr, te = groups != g, groups == g
+            p[te] = X[te] @ np.linalg.lstsq(X[tr], y[tr], rcond=None)[0]
+    return float(1 - ((y - p) ** 2).sum() / ((y - y.mean()) ** 2).sum())
+
+
+SCORE_SETS = {"raw stop rate, passes": ["ev_raw"], "raw stop rate, tracking": ["tr_raw"],
+              "structure, passes": ["ev_structure"], "positioning, passes": ["ev_positioning"],
+              "structure and positioning, passes": ["ev_structure", "ev_positioning"],
+              "structure and positioning, tracking": ["tr_structure", "tr_positioning"]}
+
+
+def _scores(D, by):
+    a = D.groupby(by).agg(y=("y", "mean"), pe=("pe", "mean"), yx=("yx", "mean"), px=("px", "mean"),
+                          n=("y", "size")).reset_index()
+    a["ev_structure"], a["ev_positioning"], a["ev_raw"] = a.pe - D.pe.mean(), a.y - a.pe, a.y - D.y.mean()
+    a["tr_structure"], a["tr_positioning"], a["tr_raw"] = a.px - D.px.mean(), a.yx - a.px, a.yx - D.yx.mean()
+    return a
+
+
+def chances(S: Study, D, B=2000, splits=2000, seed=6):
+    """Do the two scores of a defence say how many chances it concedes? Shots
+    conceded per team possession faced, against the scores of the same team-match
+    (in sample, each team predicted from the others, and a match bootstrap);
+    against the team's season scores; and across random halves of each team's
+    matches (does positioning measured in one half predict shots in the other?)."""
+    tm = _scores(D, ["team", "match"]).merge(S.C, on=["team", "match"])
+    tm["shots_per_possession"] = tm.shots / tm.possessions
+    out = dict(units=int(len(tm)), teams=int(tm.team.nunique()),
+               shots_per_possession=float(tm.shots.sum() / tm.possessions.sum()),
+               possessions_per_team_match=float(tm.possessions.mean()), shots=int(tm.shots.sum()))
+    ycols = ("shots_per_possession", "shots", "goals")
+    fits = {}
+    for yc in ycols:
+        y = tm[yc].values.astype(float)
+        fits[yc] = {name: dict(r2=_r2(tm[c].values, y), r2_leave_team_out=_r2(tm[c].values, y, tm.team.values))
+                    for name, c in SCORE_SETS.items()}
+    out["fits"] = fits
+    out["correlations"] = {c: float(pearsonr(tm[c], tm.shots_per_possession)[0])
+                           for c in ("ev_structure", "ev_positioning", "ev_raw", "tr_structure", "tr_positioning", "tr_raw")}
+    rng = np.random.default_rng(seed)
+    rows = [np.nonzero(tm.match.values == m)[0] for m in tm.match.unique()]
+    keep = ["structure and positioning, passes", "structure and positioning, tracking", "raw stop rate, passes"]
+    bs, br = [], []
+    y = tm.shots_per_possession.values
+    for _ in range(B):
+        i = np.concatenate([rows[k] for k in rng.integers(0, len(rows), len(rows))])
+        bs.append([_r2(tm[SCORE_SETS[k]].values[i], y[i]) for k in keep])
+        br.append([pearsonr(tm[c].values[i], y[i])[0] for c in ("ev_structure", "ev_positioning")])
+    bs, br = np.array(bs), np.array(br)
+    out["r2_ci90"] = {k: np.percentile(bs[:, j], [5, 95]).tolist() for j, k in enumerate(keep)}
+    out["r2_passes_minus_tracking_ci90"] = np.percentile(bs[:, 0] - bs[:, 1], [5, 95]).tolist()
+    out["correlations_ci90"] = {c: np.percentile(br[:, j], [5, 95]).tolist()
+                                for j, c in enumerate(("ev_structure", "ev_positioning"))}
+    # season level: each team's scores against its shots per possession
+    ts = _scores(D, ["team"]).merge(S.C.groupby("team")[["shots", "possessions", "goals"]].sum().reset_index(), on="team")
+    ts["shots_per_possession"] = ts.shots / ts.possessions
+    season = {}
+    for c in ("ev_positioning", "tr_positioning", "ev_raw", "ev_structure"):
+        bt = []
+        for _ in range(B):
+            s = ts.iloc[rng.integers(0, len(ts), len(ts))]
+            if s[c].std() > 0:
+                bt.append(pearsonr(s[c], s.shots_per_possession)[0])
+        season[c] = dict(pearson=float(pearsonr(ts[c], ts.shots_per_possession)[0]),
+                         pearson_ci90=np.percentile(bt, [5, 95]).tolist())
+    out["season"] = season
+    # random halves of each team's matches
+    g = D.assign(r=D.y - D.pe, rx=D.yx - D.px).groupby(["team", "match"]).agg(
+        r=("r", "sum"), rx=("rx", "sum"), pe=("pe", "sum"), n=("r", "size")).reset_index()
+    g = g.merge(S.C, on=["team", "match"])
+    league_pe = D.pe.mean()
+    acc = []
+    for _ in range(splits):
+        g["h"] = g.groupby("team").match.transform(lambda m: rng.permutation(len(m)) % 2)
+        a = g.groupby(["team", "h"])[["r", "rx", "pe", "n", "shots", "possessions"]].sum().reset_index()
+        a["pos"], a["tpos"], a["struct"] = a.r / a.n, a.rx / a.n, a.pe / a.n - league_pe
+        a["spp"] = a.shots / a.possessions
+        w = a.pivot(index="team", columns="h").dropna()
+        half = lambda c: pearsonr(w[c][0], w[c][1])[0]
+        cross = lambda c: (pearsonr(w[c][0], w.spp[1])[0] + pearsonr(w[c][1], w.spp[0])[0]) / 2
+        acc.append([half("pos"), half("tpos"), half("struct"), half("spp"),
+                    cross("pos"), cross("tpos"), cross("spp"), len(w)])
+    acc = np.array(acc)
+    names = ["positioning_passes", "positioning_tracking", "structure_passes", "shots_per_possession"]
+    out["halves"] = dict(
+        teams=int(acc[0, -1]), splits=int(splits),
+        repeat={k: float(acc[:, j].mean()) for j, k in enumerate(names)},
+        predicts_other_half_shots={k: float(acc[:, 4 + j].mean()) for j, k in
+                                   enumerate(("positioning_passes", "positioning_tracking", "shots_per_possession"))})
+    return out, ts
+
+
+def tracking_gap(S: Study, sP, B, seed=3):
+    """Where tracking still adds: by block, the AUC of xpass minus that of the
+    structure model from passes, the share of xpass's gain over length that the
+    passes recover, and a match bootstrap."""
+    sel, y = S.blkP & S.has_x, S.y
+    rows = [np.nonzero(sel & (S.mid == m))[0] for m in S.all_matches]
+
+    def stats(ip):
+        r = []
+        for k in (1, 2, 3):
+            i = ip[S.phP[ip] == k]
+            a = {n: VAL.auc(sP[n][i], y[i]) for n in ("length", "passes", "tracking", "xpass")}
+            r.append([a["xpass"] - a["passes"], (a["passes"] - a["length"]) / (a["xpass"] - a["length"]),
+                      a["passes"], a["tracking"], a["xpass"]])
+        return np.array(r)
+
+    point = stats(np.nonzero(sel)[0])
+    rng = np.random.default_rng(seed)
+    bs = np.array([stats(np.concatenate([rows[k] for k in rng.integers(0, len(rows), len(rows))])) for _ in range(B)])
+    out = {}
+    for j, name in enumerate(BLOCKS):
+        out[name] = dict(gap=float(point[j, 0]), gap_ci90=np.percentile(bs[:, j, 0], [5, 95]).tolist(),
+                         share=float(point[j, 1]), share_ci90=np.percentile(bs[:, j, 1], [5, 95]).tolist(),
+                         auc_passes=float(point[j, 2]), auc_tracking=float(point[j, 3]), auc_xpass=float(point[j, 4]))
+    out["medium_minus_high_gap_ci90"] = np.percentile(bs[:, 1, 0] - bs[:, 0, 0], [5, 95]).tolist()
+    return out
 
 
 def defensive_density(S: Study, st, t0):
@@ -569,8 +699,14 @@ def run(data_dir, out_dir, grid_size=5.0, B=200, seed=2026, stop_rule="next_poss
     an = anisotropy(S, sR, B if extras else 50)
     _log("anisotropy done", t0)
     lc = learning_curve(S, st, t0) if extras else None
-    T, tsum = teams(S, st, t0, B=2000 if extras else 200)
+    T, tsum, D = teams(S, st, t0, B=2000 if extras else 200)
+    ch, ts = chances(S, D, B=2000 if extras else 200, splits=2000 if extras else 200)
+    T = T.merge(ts[["team", "shots", "possessions", "goals", "shots_per_possession"]].rename(
+        columns={"team": "team_id", "shots": "shots_conceded", "possessions": "possessions_faced",
+                 "goals": "goals_conceded"}), on="team_id", how="left")
     T.to_csv(os.path.join(out_dir, "teams.csv"), index=False)
+    _log("chances done", t0)
+    gap = tracking_gap(S, sP, B)
     dd = defensive_density(S, st, t0)
     S.set_dwell(st["dwell"])
     full = dict(map=S.fit_map(np.ones(len(S.P), bool), "phase_direction", st["sigma_map"]),
@@ -584,13 +720,13 @@ def run(data_dir, out_dir, grid_size=5.0, B=200, seed=2026, stop_rule="next_poss
                                  lofted_share=float(S.lofted.mean()), bootstrap_draws=B),
                    cv={k: {str(a): b for a, b in v.items()} for k, v in cv.items()},
                    phase_labels=phase_labels(S), ladder=lad, adds_to_xpass=ax, anisotropy=an,
-                   learning_curve=lc, teams=tsum, defensive_density=dd)
+                   learning_curve=lc, teams=tsum, chances=ch, tracking_gap=gap, defensive_density=dd)
     with open(os.path.join(out_dir, "results.json"), "w") as f:
         json.dump(results, f, indent=1, default=float)
     if not figures_too:
         return results
     from . import figures
     figures.figure_direction(S, full, an, os.path.join(out_dir, "fig1_direction.png"))
-    figures.figure_validation(lad, lc, T, tsum, os.path.join(out_dir, "fig2_validation.png"))
+    figures.figure_validation(lad, lc, T, tsum, ch, os.path.join(out_dir, "fig2_validation.png"))
     _log("figures written", t0)
     return results

@@ -19,7 +19,8 @@ No data is stored in the repository: `download_data.py` fetches the match
 sheets and dynamic-event files from SkillCorner's public repository, and the
 raw tracking files are not needed. `run_all.py` takes up to about six minutes
 and writes to `results/` the file `results.json` (every number quoted above), `teams.csv`
-(the two parts of every defence, from passes and from tracking), `learning_curve.csv`,
+(the two parts of every defence, from passes and from tracking, with the shots,
+goals and opponent possessions it conceded), `learning_curve.csv`,
 `maps_full.npy` and the two figures.
 
 Every setting is chosen by cross-validation on 16 training matches with event
@@ -31,6 +32,16 @@ five folds over all 20, and is scored on passes in the three block phases only:
 SkillCorner's other phase labels are partly defined by what happens to the ball
 (the stop rate is 0.52 in `chaotic` and 0.67 in `disruption`), so a model given
 them would be scored with knowledge of the outcome.
+
+Chances conceded (`chances` in `results.json`) come from the same event files:
+a team possession starts at each `player_possession` flagged
+`first_player_possession_in_team_possession`, and a shot is a
+`player_possession` whose `end_type` is `shot`. The analysis relates shots per
+opponent possession to the two scores of each team-match (least squares, in
+sample and with each team predicted from the other twelve, with a match
+bootstrap), to each team's season scores, and across 2,000 random halves of
+every team's matches. `tracking_gap` gives, by block, the AUC of xpass minus that
+of the structure model from passes, with a match bootstrap.
 
 ## Installing the library
 

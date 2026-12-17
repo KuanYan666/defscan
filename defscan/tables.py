@@ -109,6 +109,21 @@ def build_possession_value(events: pd.DataFrame, matches: pd.DataFrame) -> pd.Da
     return out.reset_index(drop=True)
 
 
+def build_chances(events: pd.DataFrame, matches: pd.DataFrame) -> pd.DataFrame:
+    """Per defending team and match: team possessions faced, shots conceded
+    (player possessions that end in a shot) and goals conceded."""
+    pp = events[events.event_type == "player_possession"]
+    ctx, _, _ = _context(pp, matches)
+    first = pp.first_player_possession_in_team_possession.astype(str).str.lower().eq("true").values
+    df = pd.DataFrame(dict(team=ctx.def_team.values, match=ctx.match_id.values,
+                           possessions=first.astype(int), shots=(pp.end_type == "shot").values.astype(int)))
+    out = df.groupby(["team", "match"]).sum().reset_index()
+    m = matches.set_index("match_id")
+    home = m.loc[out.match, "home_id"].values == out.team.values
+    out["goals"] = np.where(home, m.loc[out.match, "away_score"].values, m.loc[out.match, "home_score"].values)
+    return out
+
+
 def build_rays(events: pd.DataFrame, matches: pd.DataFrame) -> pd.DataFrame:
     """Passing options as rays from the passer to the option at the passing moment.
 

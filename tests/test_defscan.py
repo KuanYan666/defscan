@@ -194,6 +194,35 @@ class TestTeams(unittest.TestCase):
         self.assertGreater(T.loc[4, "positioning"] - T.positioning.drop(4).max(), 0.02)
 
 
+class TestChances(unittest.TestCase):
+    def test_chances_table(self):
+        """Possessions faced, shots and goals conceded are counted for the defending team."""
+        from defscan import tables
+        ev = pd.DataFrame(dict(event_type=["player_possession"] * 5, match_id=1, team_id=[10, 10, 20, 10, 20],
+                               first_player_possession_in_team_possession=[True, False, True, "True", "false"],
+                               end_type=["pass", "shot", "shot", "pass", "pass"], period=1,
+                               team_out_of_possession_phase_type="low_block"))
+        ms = pd.DataFrame(dict(match_id=[1], home_id=[10], away_id=[20], home_score=[2], away_score=[1],
+                               pitch_length=[105.0], pitch_width=[68.0]))
+        C = tables.build_chances(ev, ms).set_index("team")
+        self.assertEqual(C.loc[20, "possessions"], 2)    # team 10's possessions, faced by team 20
+        self.assertEqual(C.loc[20, "shots"], 1)
+        self.assertEqual(C.loc[10, "shots"], 1)
+        self.assertEqual(C.loc[20, "goals"], 2)
+        self.assertEqual(C.loc[10, "goals"], 1)
+
+    def test_out_of_sample_r2(self):
+        """In-sample R squared is exact on a linear outcome; leaving groups out stays close."""
+        from defscan.pipeline import _r2
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(60, 2))
+        y = 1 + X @ [0.5, -0.3]
+        g = np.repeat(np.arange(6), 10)
+        self.assertAlmostEqual(_r2(X, y), 1.0, places=9)
+        self.assertAlmostEqual(_r2(X, y, g), 1.0, places=9)
+        self.assertLess(_r2(X, y + rng.normal(size=60), g), _r2(X, y + rng.normal(size=60)) + 0.2)
+
+
 class TestAvoidance(unittest.TestCase):
     def test_recovers_avoided_zone(self):
         """Attackers avoid lanes through a defended zone (x 60 to 80 m), as in the
