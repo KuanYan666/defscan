@@ -32,11 +32,35 @@ SkillCorner's other phase labels are partly defined by what happens to the ball
 (the stop rate is 0.52 in `chaotic` and 0.67 in `disruption`), so a model given
 them would be scored with knowledge of the outcome.
 
+## Installing the library
+
+```
+pip install git+https://github.com/KuanYan666/defscan            # numpy, pandas, scipy, matplotlib
+pip install "defscan[kloppy] @ git+https://github.com/KuanYan666/defscan"   # adds the kloppy reader
+```
+
+Python 3.10 or newer. A clean virtual environment installs both lines and
+imports the package; `CITATION.cff` gives the citation.
+
 ## Using the methods on other event data
 
 Everything needs only a table of passes, so it runs on any event feed once
 coordinates are in metres on a 105 x 68 m pitch, attacking towards x = 105
-(`defscan.percent_to_metres` converts percentage coordinates):
+(`defscan.percent_to_metres` converts percentage coordinates). Data loaded with
+[kloppy](https://kloppy.pysport.org), PySport's standard loader for event data
+from most providers, converts in one call:
+
+```python
+passes = defscan.from_kloppy(dataset)          # or a list of datasets
+```
+
+It keeps completed and incomplete open-play passes, turns each into the
+defending team's frame, and fills `sx, sy, ex, ey, stopped, lofted, match_id,
+att_team, def_team, period`. Most feeds give where a stopped pass was cut out
+but not where it was aimed, so `tx, ty` stay empty; a structure model or a team
+expectation fitted on `ex, ey` alone then sees part of the outcome and will look
+more accurate than it is. Give `tx, ty` whenever the feed has an intended
+end point.
 
 ```python
 import pandas as pd
@@ -47,7 +71,14 @@ d = defscan.directional_scan(passes)           # one map per direction of travel
 d.completion(30, 34, 60, 20)                   # chance that a pass on that lane is not stopped
 T = defscan.team_profiles(passes)              # structure and positioning of every defence
 m = defscan.scan(passes)                       # the single isotropic map of version 0.2
+s = defscan.structure_model(passes, phase="phase")   # risk fixed by start, target and block
+s.predict(new_passes)                          # stop probability of each pass
 ```
+
+`structure_model` is the logistic regression of the entry (cubic terms in start
+and target, one indicator per phase, penalty C = 10); fitted on the 12,748 block
+passes with five folds by match it gives AUC 0.844 and log loss 0.238, the
+numbers in the README.
 
 `stopped` is 1 when the defending team ended the pass and 0 when it reached a
 team mate; `ex, ey` is where the ball stopped and `tx, ty` the intended end
@@ -65,12 +96,14 @@ fits the isotropic map to passing options that carry a completion probability
 python -m unittest discover -s tests -v
 ```
 
-Nineteen checks run in a few seconds and need no data: exact segment lengths
+Twenty-three checks run in a few seconds and need no data: exact segment lengths
 per cell, the roughness penalty, recovery of a simulated defensive block by both
 scans (correlation above 0.95 with the true map, front within 4 m), recovery of
 a simulated forward excess by the direction-aware map, the reception exposure,
-the logistic fit, the two team parts on simulated defences, input validation
-and the length-controlled rank correlation.
+the logistic fit, the two team parts on simulated defences, input validation,
+the length-controlled rank correlation, the structure model on simulated
+passes, and the kloppy reader on a hand-built dataset (skipped when kloppy is
+not installed).
 
 Code layout:
 
@@ -81,6 +114,7 @@ Code layout:
 - `defscan/validate.py`: fronts, partial rank correlation, AUC, match bootstrap
 - `defscan/pipeline.py`: settings by cross-validation, cross-fitted ladder, direction effect, learning curve, team decomposition
 - `defscan/figures.py`: the two figures
-- `defscan/api.py`: the interface above
+- `defscan/api.py`: the interface above, including `structure_model`
+- `defscan/io.py`: `from_kloppy`, the reader for kloppy event datasets
 - `tests/test_defscan.py`: the checks above
 

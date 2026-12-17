@@ -142,7 +142,7 @@ def _ladder_panel(ax, lad):
     ax.set_yticks(ys)
     ax.set_yticklabels([lad[k]["label"] for k, _ in rows])
     ax.set_xlim(0.6, 0.96)
-    ax.set_ylim(-1.3, len(rows) - 0.4)
+    ax.set_ylim(-1.75, len(rows) - 0.4)
     ax.set_xlabel("AUC for stopped block-phase passes, each match predicted from the others")
     ax.grid(axis="x", color=GRID, lw=0.6)
     yx = ys[-1]
@@ -150,7 +150,8 @@ def _ladder_panel(ax, lad):
                 arrowprops=dict(arrowstyle="<->", color=INK2, lw=0.9))
     ax.text((lad["xpass"]["auc"] + lad["tracking"]["auc"]) / 2, yx - 0.7, "momentary layer: tracking only",
             ha="center", va="top", fontsize=8, color=INK2)
-    ax.text(0.605, yx - 0.7, f"structure from passes: {100 * lad['passes']['share_of_xpass_lift']:.0f}% of xpass's gain over length\n"
+    ax.text(0.605, yx - 0.7, "share of xpass's gain over length\n"
+            f"structure from passes: {100 * lad['passes']['share_of_xpass_lift']:.0f}%\n"
             f"structure from tracking: {100 * lad['tracking']['share_of_xpass_lift']:.0f}%", fontsize=8, color=INK2, va="top")
     hs = [plt.Line2D([], [], color=EVENTS, marker="o", lw=0, label="events only"),
           plt.Line2D([], [], color=TRACKING, marker="o", lw=0, label="uses tracking")]
@@ -181,12 +182,25 @@ def _learning_panel(ax, lc):
     ax.set_title("b  How much data passes need", loc="left", fontweight="bold")
 
 
+SHORT = {"Melbourne City": "Melb. City", "Melbourne V FC": "Melb. Victory", "Western United": "W. United",
+         "Sydney FC": "Sydney", "Auckland FC": "Auckland", "Brisbane FC": "Brisbane", "Adelaide United": "Adelaide",
+         "Macarthur FC": "Macarthur", "Wellington P FC": "Wellington", "CC Mariners": "Mariners",
+         "Perth Glory": "Perth", "Western Sydney": "W. Sydney"}
+
+
 def _team_panel(ax, T, tsum, part, title, xlabel, ylabel):
     x, y = 100 * T[f"ev_{part}"].values, T[f"tr_{part}"].values
     b = np.polyfit(x, y, 1)
     xx = np.linspace(x.min(), x.max(), 2)
     ax.plot(xx, np.polyval(b, xx), color=INK2, lw=1, ls=(0, (4, 3)))
     _dot(ax, x, y, EVENTS)
+    if "team_name" in T:
+        xr, yr = np.ptp(x), np.ptp(y)
+        for i, name in enumerate(T["team_name"]):
+            # a label goes to the left when another point sits just to its right
+            crowded = np.any((x - x[i] > 0) & (x - x[i] < 0.16 * xr) & (np.abs(y - y[i]) < 0.06 * yr))
+            ax.annotate(SHORT.get(name, name), (x[i], y[i]), xytext=(-5, 3) if crowded else (5, 3),
+                        textcoords="offset points", ha="right" if crowded else "left", fontsize=7.5, color=INK2)
     s = tsum[part]
     lo, hi = s["pearson_ci90"]
     ax.text(0.03, 0.97, f"{tsum['n_teams']} defences, blocks\nr = {s['pearson']:.2f} (90% {lo:.2f} to {hi:.2f})\n"

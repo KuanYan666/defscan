@@ -218,5 +218,60 @@ class TestAvoidance(unittest.TestCase):
         self.assertGreater(A[zone].mean() - A[side].mean(), 0.03)
 
 
+class TestStructureModel(unittest.TestCase):
+    def test_learns_risk_from_geometry(self):
+        P = simulate_passes(6000, seed=7)
+        m = defscan.structure_model(P)
+        p = m.predict(P)
+        self.assertTrue(((p > 0) & (p < 1)).all())
+        self.assertGreater(VAL.auc(p, P.stopped.values), 0.6)
+
+    def test_phase_indicators(self):
+        P = simulate_passes(3000, seed=8).assign(phase=lambda d: np.where(d.match_id % 2, "high", "low"))
+        m = defscan.structure_model(P, phase="phase")
+        self.assertEqual(set(m.phases), {"high", "low"})
+        self.assertEqual(len(m.predict(P)), len(P))
+
+
+try:
+    import kloppy  # noqa: F401
+    from kloppy.domain import EventType, PassResult, PassType, PassQualifier, SetPieceQualifier, SetPieceType
+    HAVE_KLOPPY = True
+except ImportError:
+    HAVE_KLOPPY = False
+
+
+@unittest.skipUnless(HAVE_KLOPPY, "kloppy not installed")
+class TestKloppy(unittest.TestCase):
+    """from_kloppy on a hand-made dataset in kloppy's own coordinates (0 to 1, y down)."""
+
+    def _dataset(self):
+        from types import SimpleNamespace as NS
+        home, away = NS(name="Home", team_id="h"), NS(name="Away", team_id="a")
+
+        def ev(x0, y0, x1, y1, result, team, quals=()):
+            e = NS(event_type=EventType.PASS, result=result, team=team, period=NS(id=1),
+                   coordinates=NS(x=x0, y=y0), receiver_coordinates=NS(x=x1, y=y1), qualifiers=list(quals))
+            e.get_qualifier_value = lambda cls, e=e: next((q.value for q in e.qualifiers if isinstance(q, cls)), None)
+            return e
+        events = [ev(0.5, 0.5, 0.7, 0.25, PassResult.COMPLETE, home),
+                  ev(0.2, 0.9, 0.4, 0.9, PassResult.INCOMPLETE, away, [PassQualifier(value=PassType.HIGH_PASS)]),
+                  ev(0.1, 0.1, 0.3, 0.1, PassResult.OUT, home),
+                  ev(0.0, 0.0, 0.2, 0.2, PassResult.COMPLETE, home, [SetPieceQualifier(value=SetPieceType.THROW_IN)])]
+        meta = NS(teams=[home, away], game_id=None)
+        ds = NS(events=events, metadata=meta)
+        ds.transform = lambda **kw: ds
+        return ds
+
+    def test_table(self):
+        P = defscan.from_kloppy(self._dataset(), match_id=9)
+        self.assertEqual(len(P), 2)                      # out of play and the throw-in are left out
+        np.testing.assert_allclose(P.loc[0, ["sx", "sy", "ex", "ey"]].to_numpy(float), [52.5, 34.0, 73.5, 51.0])
+        self.assertEqual(P.stopped.tolist(), [0, 1])
+        self.assertEqual(P.lofted.tolist(), [0, 1])
+        self.assertEqual(P.def_team.tolist(), ["Away", "Home"])
+        self.assertTrue((P.match_id == 9).all())
+
+
 if __name__ == "__main__":
     unittest.main()

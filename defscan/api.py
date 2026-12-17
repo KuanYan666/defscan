@@ -232,3 +232,44 @@ def team_profiles(passes: pd.DataFrame, team: str = "def_team", grid_size: float
     out["structure"] = out.expected - D.expected.mean()
     out["positioning"] = out.stop_rate - out.expected
     return out.sort_values("positioning", ascending=False)
+
+
+# ------------------------------------------------------------ structure model
+@dataclass
+class StructureModel:
+    """The part of a pass's risk that is fixed before it is played: an L2-penalised
+    logistic regression on every term up to degree 3 in the start and target
+    coordinates, plus one indicator per block (or phase) when a phase column is
+    given. Fitted to pass outcomes, this is the "structure from passes" model of
+    the entry (AUC 0.844 on held-out A-League matches)."""
+    intercept: float
+    slopes: np.ndarray
+    phases: tuple
+    phase_column: str | None
+
+    def _X(self, passes: pd.DataFrame) -> np.ndarray:
+        P = passes
+        tx = P["tx"].values if "tx" in P else P["ex"].values
+        ty = P["ty"].values if "ty" in P else P["ey"].values
+        extra = None
+        if self.phase_column is not None:
+            ph = P[self.phase_column].values
+            extra = np.c_[tuple((ph == v).astype(float) for v in self.phases)]
+        return M.cubic_features(P["sx"].values, P["sy"].values, tx, ty, extra)
+
+    def predict(self, passes: pd.DataFrame) -> np.ndarray:
+        """Probability that each pass is stopped."""
+        return M.predict_logistic((self.intercept, self.slopes), self._X(passes))
+
+
+def structure_model(passes: pd.DataFrame, phase: str | None = None, C: float = 10.0) -> StructureModel:
+    """Fit the structure model to pass outcomes. Uses the intended end point (tx, ty)
+    when given, as in the entry; otherwise the ball's end point (ex, ey), which
+    for a stopped pass is where it was stopped and so makes the fit optimistic.
+    `phase` names an optional column of block or phase labels (one indicator per
+    label). C is the inverse penalty strength; 10 was chosen by cross-validation."""
+    P = _check(passes, REQUIRED + ((phase,) if phase else ()))
+    phases = tuple(pd.unique(P[phase])) if phase else ()
+    m = StructureModel(0.0, np.zeros(0), phases, phase)
+    b0, b = M.fit_logistic(m._X(P), P.stopped.values, C)
+    return StructureModel(float(b0), b, phases, phase)
